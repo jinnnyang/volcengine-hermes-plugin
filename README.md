@@ -309,6 +309,78 @@ language: auto
 
 The implementation uses the `websockets` Python package and keeps the Volcengine ASR binary protocol helpers in `plugins/transcription/volcengine/protocol.py`.
 
+## Known limitations
+
+### Desktop GUI: `volcengine` does not appear in the TTS / STT provider dropdown
+
+**Symptom.** After installing this plugin, the Settings panel of Hermes Desktop GUI shows every other Volcengine provider (LLM model, image, video, web search) but the `tts.provider` and `stt.provider` dropdowns do **not** offer `volcengine`. `hermes plugins list --enabled` still shows the TTS and STT plugins as `enabled` and CLI voice commands work.
+
+**Root cause.** This is a Hermes upstream (desktop GUI) limitation, not a bug in this plugin.
+
+- Hermes exposes `ctx.register_tts_provider()` / `ctx.register_transcription_provider()` plugin hooks (`hermes_cli/plugins.py`, added around 2026-05-25). This plugin registers correctly through those hooks and the runtime dispatcher (`tools/tts_tool.py::_dispatch_to_plugin_provider`) routes calls to it.
+- However, the Desktop GUI's provider dropdown reads a **hard-coded whitelist** in `apps/desktop/src/app/settings/constants.ts`, not the runtime `tts_registry` / `transcription_registry`:
+
+  ```typescript
+  // apps/desktop/src/app/settings/constants.ts (Hermes upstream)
+  'stt.provider': ['local', 'groq', 'openai', 'mistral', 'xai', 'elevenlabs'],
+  'tts.provider': [
+    'edge', 'elevenlabs', 'openai', 'xai', 'minimax',
+    'mistral', 'gemini', 'neutts', 'kittentts', 'piper'
+  ],
+  ```
+
+  Any provider name not on this list — including `volcengine` — is invisible in the GUI dropdown even after the plugin registers successfully.
+- Model providers behave differently because the GUI populates the model provider list from `provider_registry` at runtime; TTS/STT panels have not been migrated yet.
+
+**Affected Hermes versions.** Confirmed on Hermes Agent up to at least `v0.17.0` (2026.6.19) / upstream `56a8e81d`. Future desktop releases may migrate the TTS/STT dropdowns to a dynamic registry query and resolve this without any change to this plugin.
+
+**Workarounds.** Pick whichever fits how the user actually invokes voice features:
+
+1. **Edit `config.yaml` directly** (works everywhere, recommended for GUI-only users):
+
+   ```yaml
+   # ~/.hermes/profiles/<name>/config.yaml
+   tts:
+     provider: volcengine
+   stt:
+     enabled: true
+     provider: volcengine
+   ```
+
+   Or from a terminal:
+
+   ```bash
+   hermes config edit         # opens config.yaml in $EDITOR
+   # or non-interactive:
+   hermes config set tts.provider volcengine
+   hermes config set stt.enabled true
+   hermes config set stt.provider volcengine
+   ```
+
+   Once persisted, the GUI honours the value at runtime — voice output uses Volcengine even though the dropdown does not display `volcengine`. In most GUI builds the field is rendered as free-text once the value is outside the whitelist; if the field remains locked as a dropdown, keep the setting in `config.yaml` and avoid re-opening the field in the GUI (opening it may reset to a whitelisted default when saved).
+
+2. **CLI voice paths already work.** `hermes tools` picker, `hermes chat` voice output (`text_to_speech` tool), and voice dictation all resolve through the plugin registry and use `volcengine` without any GUI changes.
+
+3. **Automated setup via `install.sh`.** The bundled installer writes `tts.provider: volcengine` and `stt.provider: volcengine` for you when its defaults are kept (`--set-default-tts` / `--set-default-stt`). Preferring the installer avoids the GUI dropdown altogether.
+
+4. **Upstream tracking.** If you need this fixed at the source, the relevant piece is `apps/desktop/src/app/settings/constants.ts` — the dropdown needs to switch from a static array to `useTtsProviders()` / `useSttProviders()` hooks that query the runtime registry. Follow the `register_tts_provider()` hook work in the upstream Hermes repo (issue `#30398`, PR `#31745`).
+
+**How to verify the plugin is genuinely working despite the missing dropdown entry.**
+
+```bash
+# 1. The plugin is enabled and registered
+hermes plugins list --plain --enabled | grep -i volcengine
+
+# 2. The TTS/STT registry contains 'volcengine' at runtime
+python -c "from agent.tts_registry import list_providers; print(list_providers())"
+python -c "from agent.transcription_registry import list_providers; print(list_providers())"
+
+# 3. Real end-to-end round trip (requires VOLCENGINE_API_KEY set)
+hermes chat -z 'say hello in Chinese'   # observe TTS audio output uses Volcengine
+```
+
+If step 1 and step 2 both show `volcengine`, the plugin is fine and the missing dropdown row is purely a GUI cosmetic issue.
+
 ## Verification
 
 Run the test suite:
