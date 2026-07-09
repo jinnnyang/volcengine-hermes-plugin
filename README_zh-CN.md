@@ -308,6 +308,78 @@ language: auto
 
 实现使用 `websockets` Python 包，并把火山 ASR 二进制协议 helper 放在 `plugins/transcription/volcengine/protocol.py`。
 
+## 已知限制
+
+### Desktop GUI 中 TTS / STT provider 下拉不包含 `volcengine`
+
+**现象。** 安装本插件后，Hermes Desktop GUI 的 Settings 面板里其他 Volcengine provider（LLM、图像、视频、Web Search）都能选，但 `tts.provider` 和 `stt.provider` 下拉中**看不到** `volcengine`。此时 `hermes plugins list --enabled` 仍能看到 TTS 与 STT 插件为 `enabled`，命令行侧的语音功能也能正常调用。
+
+**根因。** 这是 Hermes 上游 Desktop GUI 侧的限制，而**不是本插件的 bug**。
+
+- Hermes 已经提供 `ctx.register_tts_provider()` / `ctx.register_transcription_provider()` 插件 hook（`hermes_cli/plugins.py`，约 2026-05-25 加入）。本插件通过这两个 hook 正确注册，运行期 dispatcher（`tools/tts_tool.py::_dispatch_to_plugin_provider`）也会把调用路由到本插件。
+- 但 Desktop GUI 的 provider 下拉读取的是 `apps/desktop/src/app/settings/constants.ts` 里的**硬编码白名单**，而不是运行期的 `tts_registry` / `transcription_registry`：
+
+  ```typescript
+  // apps/desktop/src/app/settings/constants.ts (Hermes 上游)
+  'stt.provider': ['local', 'groq', 'openai', 'mistral', 'xai', 'elevenlabs'],
+  'tts.provider': [
+    'edge', 'elevenlabs', 'openai', 'xai', 'minimax',
+    'mistral', 'gemini', 'neutts', 'kittentts', 'piper'
+  ],
+  ```
+
+  只要 provider 名字不在这个数组里（包括 `volcengine`），即便插件注册成功，GUI 下拉里也看不到。
+- Model provider 之所以能正常显示，是因为 GUI 是从运行时 `provider_registry` 动态填充的；TTS/STT 面板还没有迁移到动态查询。
+
+**受影响版本。** 已在 Hermes Agent `v0.17.0`（2026.6.19）/ 上游 `56a8e81d` 及之前验证存在。未来某个 Desktop 版本可能把 TTS/STT 下拉迁移为动态 registry 查询，届时无需改动本插件即可自动生效。
+
+**Workaround。** 依据用户使用语音功能的方式选择合适的绕过方案：
+
+1. **直接编辑 `config.yaml`**（在任何场景下都可用，GUI-only 用户推荐）：
+
+   ```yaml
+   # ~/.hermes/profiles/<name>/config.yaml
+   tts:
+     provider: volcengine
+   stt:
+     enabled: true
+     provider: volcengine
+   ```
+
+   或使用命令行：
+
+   ```bash
+   hermes config edit         # 用 $EDITOR 打开 config.yaml
+   # 或非交互方式：
+   hermes config set tts.provider volcengine
+   hermes config set stt.enabled true
+   hermes config set stt.provider volcengine
+   ```
+
+   写入后 GUI 在运行时会读取该值 —— 即便下拉里看不到 `volcengine`，实际 TTS 走的仍然是火山引擎。多数 GUI 版本在字段值不在白名单时会以自由文本渲染；如果字段仍被锁定为下拉框，请保持 `config.yaml` 已写入并避免在 GUI 中重新打开该字段（打开保存会重置为白名单默认值）。
+
+2. **CLI 语音链路本身可直接使用。** `hermes tools` picker、`hermes chat` 语音输出（`text_to_speech` 工具）、voice dictation 均通过插件 registry 解析，无需修改 GUI 就可以走 `volcengine`。
+
+3. **通过 `install.sh` 自动安装。** 保留安装器默认参数（`--set-default-tts` / `--set-default-stt`）时，安装脚本会自动写入 `tts.provider: volcengine` 与 `stt.provider: volcengine`。首选安装器可以彻底绕开 GUI 下拉。
+
+4. **上游跟踪。** 如需从根上修复，改动位置在 `apps/desktop/src/app/settings/constants.ts` —— 下拉需要从静态数组切换为调用 `useTtsProviders()` / `useSttProviders()` 之类的 hook 去读运行期 registry。可跟进上游 Hermes 仓库的 `register_tts_provider()` hook 工作（issue `#30398`、PR `#31745`）。
+
+**在 GUI 下拉不显示时如何验证插件实际工作正常。**
+
+```bash
+# 1. 插件已启用并注册
+hermes plugins list --plain --enabled | grep -i volcengine
+
+# 2. 运行期 TTS/STT registry 中包含 volcengine
+python -c "from agent.tts_registry import list_providers; print(list_providers())"
+python -c "from agent.transcription_registry import list_providers; print(list_providers())"
+
+# 3. 真实端到端往返测试（需要在 .env 中设置 VOLCENGINE_API_KEY）
+hermes chat -z 'say hello in Chinese'   # 观察 TTS 输出使用的是火山
+```
+
+第 1 步和第 2 步都能看到 `volcengine`，则说明插件本身没问题，下拉缺项纯粹是 GUI 侧的显示问题。
+
 ## 验证
 
 运行测试：
