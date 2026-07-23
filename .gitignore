@@ -3,6 +3,8 @@ implementation_plan.md
 task.md
 walkthrough.md
 .hermes/
+BUG-REPORT-*.md
+issue-body.md
 
 # Python cache
 __pycache__/

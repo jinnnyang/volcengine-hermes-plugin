@@ -160,3 +160,42 @@ def test_provider_fallback_models_include_manual_model_from_env(monkeypatch):
     assert provider.default_aux_model == "manual-model-id"
     assert provider.fallback_models[0] == "manual-model-id"
     assert "ark-code-latest" in provider.fallback_models
+
+
+def test_provider_env_vars_declare_base_url_for_hermes_auto_registration(monkeypatch):
+    """Regression for issue #4.
+
+    Hermes core's ``hermes_cli/auth.py`` auto-extends ``PROVIDER_REGISTRY``
+    from every registered ``ProviderProfile`` and identifies the base_url
+    env var by **name suffix** (``_BASE_URL`` / ``_URL``). If our plugin
+    doesn't declare ``VOLCENGINE_BASE_URL`` in ``env_vars``, Hermes sets
+    ``base_url_env_var = ""`` for the volcengine provider, and the setup
+    wizard silently drops any Base URL the user enters (the write guard
+    is ``if override and base_url_env:``).
+
+    Assert both:
+      1. ``VOLCENGINE_BASE_URL`` is in ``env_vars`` (declaration correctness)
+      2. Hermes core's suffix heuristic can discover it (integration invariant)
+    """
+    clear_volcengine_env(monkeypatch)
+    _module, registered = load_model_provider_module(monkeypatch)
+    provider = registered[0]
+
+    # 1. Declaration
+    assert "VOLCENGINE_BASE_URL" in provider.env_vars, (
+        "VOLCENGINE_BASE_URL must be declared in env_vars — otherwise "
+        "`hermes setup --reconfigure` silently drops new Base URL values. "
+        "See jinnnyang/volcengine-hermes-plugin#4."
+    )
+
+    # 2. Hermes core discovery mechanism (replicate auth.py:464)
+    base_url_var = next(
+        (v for v in provider.env_vars if v.endswith("_BASE_URL") or v.endswith("_URL")),
+        None,
+    )
+    assert base_url_var == "VOLCENGINE_BASE_URL", (
+        f"Hermes core's auto-registration expects an env var ending in "
+        f"'_BASE_URL' or '_URL'; got {base_url_var!r}. Without this, "
+        f"PROVIDER_REGISTRY[volcengine].base_url_env_var will be empty "
+        f"and setup wizard writes are silently skipped."
+    )
